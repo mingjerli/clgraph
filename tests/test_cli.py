@@ -224,3 +224,132 @@ class TestHelpOutput:
         output = _strip_ansi(result.stdout)
         assert "--dialect" in output
         assert "--format" in output
+
+
+class TestDetectCommand:
+    """A6 — proposing a source and dialect, deciding nothing."""
+
+    def test_detect_reports_sql_directory(self, sql_dir):
+        result = runner.invoke(app, ["detect", sql_dir])
+
+        assert result.exit_code == 0
+        assert "2" in result.output  # two .sql files in the fixture
+
+    def test_detect_json_is_machine_readable(self, sql_dir):
+        result = runner.invoke(app, ["detect", sql_dir, "--json"])
+
+        assert result.exit_code == 0
+        payload = json.loads(result.stdout)
+        assert "sql_dirs" in payload
+        assert "dialect" in payload
+        assert "confidence" in payload["dialect"]
+
+    def test_detect_reports_low_confidence_for_portable_sql(self, sql_dir):
+        """The fixture SQL is plain ANSI — nothing should be asserted."""
+        result = runner.invoke(app, ["detect", sql_dir, "--json"])
+
+        assert json.loads(result.stdout)["dialect"]["confidence"] in {"low", "medium"}
+
+    def test_detect_writes_nothing(self, sql_dir):
+        before = set(Path(sql_dir).rglob("*"))
+
+        runner.invoke(app, ["detect", sql_dir])
+
+        assert set(Path(sql_dir).rglob("*")) == before
+
+    def test_detect_help(self):
+        result = runner.invoke(app, ["detect", "--help"])
+        assert result.exit_code == 0
+        assert "--json" in _strip_ansi(result.stdout)
+
+
+class TestInitCommand:
+    """A7 — recording the answer."""
+
+    def test_init_writes_config(self, sql_dir):
+        project = Path(sql_dir)
+
+        result = runner.invoke(
+            app,
+            [
+                "init",
+                "--sql-dir",
+                sql_dir,
+                "--dialect",
+                "bigquery",
+                "--yes",
+                "--project-dir",
+                sql_dir,
+            ],
+        )
+
+        assert result.exit_code == 0
+        assert (project / "clgraph.toml").exists()
+
+    def test_init_refuses_unknown_dialect(self, sql_dir):
+        result = runner.invoke(
+            app,
+            [
+                "init",
+                "--sql-dir",
+                sql_dir,
+                "--dialect",
+                "nonsense",
+                "--yes",
+                "--project-dir",
+                sql_dir,
+            ],
+        )
+
+        assert result.exit_code != 0
+        assert "dialect" in result.output.lower()
+
+    def test_init_requires_dialect_in_non_interactive_mode(self, sql_dir):
+        """--yes with no dialect must fail rather than pick one."""
+        result = runner.invoke(
+            app, ["init", "--sql-dir", sql_dir, "--yes", "--project-dir", sql_dir]
+        )
+
+        assert result.exit_code != 0
+
+    def test_init_refuses_to_overwrite_without_force(self, sql_dir):
+        args = [
+            "init",
+            "--sql-dir",
+            sql_dir,
+            "--dialect",
+            "bigquery",
+            "--yes",
+            "--project-dir",
+            sql_dir,
+        ]
+        runner.invoke(app, args)
+
+        result = runner.invoke(app, args)
+
+        assert result.exit_code != 0
+        assert "force" in result.output.lower()
+
+    def test_init_adds_gitignore_entry(self, sql_dir):
+        runner.invoke(
+            app,
+            [
+                "init",
+                "--sql-dir",
+                sql_dir,
+                "--dialect",
+                "bigquery",
+                "--yes",
+                "--project-dir",
+                sql_dir,
+            ],
+        )
+
+        assert ".clgraph/" in (Path(sql_dir) / ".gitignore").read_text()
+
+    def test_init_help(self):
+        result = runner.invoke(app, ["init", "--help"])
+        assert result.exit_code == 0
+        output = _strip_ansi(result.stdout)
+        assert "--dialect" in output
+        assert "--into-pyproject" in output

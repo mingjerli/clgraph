@@ -775,8 +775,43 @@ pip install 'clgraph[mcp]'
 
 #### Project Configuration
 
+Run `clgraph init` and it will find your SQL, propose a dialect with its
+reasoning, and write the config:
+
+```bash
+clgraph init
+```
+
+To see what it would propose without writing anything:
+
+```bash
+clgraph detect
+```
+
+```
+SQL directories:
+  models  (34 files, dbt)
+
+Dialect: snowflake  (confidence: high)
+  - profiles.yml declares adapter type 'snowflake'
+```
+
+Confidence is the part to read. `high` comes from a dbt profile's own
+adapter type and can be accepted as-is; anything lower is a real question,
+because **the dialect is never guessed** — sqlglot parses most of a corpus
+under the wrong grammar without complaining, and the resulting lineage
+graph is plausible and wrong.
+
+For scripted or CI use, pass everything explicitly and it will never
+prompt:
+
+```bash
+clgraph init --sql-dir models/ --dialect snowflake --yes
+```
+
 The server works out what to index from the project itself, so hosts can
-launch it with no arguments. Put this in `clgraph.toml` at your project root:
+launch it with no arguments. `clgraph init` writes this for you, or write
+it by hand at your project root:
 
 <!-- skip-test -->
 ```toml
@@ -799,8 +834,8 @@ what to do instead of showing a dead connection.
 
 **The dialect is never guessed.** Pointing clgraph at SQL files without
 saying which dialect they are is an error, not a silent fall back to
-BigQuery — sqlglot parses most of a corpus under the wrong grammar without
-complaining, and the resulting lineage graph is plausible and wrong.
+BigQuery. Run `clgraph init` to be asked once and have the answer
+recorded.
 
 #### Claude Desktop Configuration
 

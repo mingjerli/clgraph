@@ -256,6 +256,178 @@ def _print_diff_summary(diff_result):
 
 
 @app.command()
+def detect(
+    path: Annotated[
+        Path,
+        typer.Argument(help="Project directory to inspect"),
+    ] = Path("."),
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
+):
+    """Propose which SQL to index and which dialect it is.
+
+    Reports evidence and a confidence level; writes nothing and decides
+    nothing. `clgraph init` records the answer.
+
+    Confidence is what matters: "high" comes from a dbt profile's own
+    adapter type and can be accepted as-is. Anything lower is a genuine
+    question, because the wrong dialect produces a lineage graph that
+    looks right and is not.
+    """
+    from clgraph.detect import detect as run_detection
+
+    if not path.exists():
+        typer.echo(f"Error: path does not exist: {path}", err=True)
+        raise typer.Exit(code=1)
+
+    result = run_detection(path)
+
+    if as_json:
+        typer.echo(json.dumps(result.to_dict(), indent=2))
+        return
+
+    _print_detection(result)
+
+
+def _print_detection(result) -> None:
+    """Render a Detection for a human reader."""
+    if not result.sql_dirs:
+        typer.echo("No SQL files found.")
+    else:
+        typer.echo("SQL directories:")
+        for candidate in result.sql_dirs:
+            relative = candidate.to_dict(result.root)["path"]
+            typer.echo(f"  {relative}  ({candidate.file_count} files, {candidate.kind})")
+
+    guess = result.dialect
+    typer.echo("")
+    if guess.best is None:
+        typer.echo("Dialect: no evidence found.")
+    else:
+        typer.echo(f"Dialect: {guess.best}  (confidence: {guess.confidence})")
+        for reason in guess.evidence:
+            typer.echo(f"  - {reason}")
+
+    if guess.confidence != "high":
+        typer.echo("")
+        typer.echo("Confirm the dialect before indexing; clgraph will not guess it.")
+
+
+@app.command()
+def init(
+    sql_dir: Annotated[
+        Optional[str],
+        typer.Option("--sql-dir", help="Directory of SQL files, or a JSON pipeline"),
+    ] = None,
+    dialect: Annotated[
+        Optional[str],
+        typer.Option(help="SQL dialect. Required for SQL files; never inferred."),
+    ] = None,
+    project_dir: Annotated[
+        Path,
+        typer.Option("--project-dir", help="Project root to configure"),
+    ] = Path("."),
+    into_pyproject: Annotated[
+        bool,
+        typer.Option("--into-pyproject", help="Write [tool.clgraph] instead of clgraph.toml"),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Overwrite existing clgraph configuration"),
+    ] = False,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Never prompt; fail instead of asking"),
+    ] = False,
+):
+    """Configure this project for clgraph.
+
+    Run bare, it detects candidates and asks. With --yes it never prompts,
+    which is how agents and CI invoke it: everything must be passed
+    explicitly, and a missing dialect is an error rather than a guess.
+    """
+    from clgraph.config_writer import write_config
+    from clgraph.detect import detect as run_detection
+
+    detection = run_detection(project_dir)
+
+    resolved_sql_dir = sql_dir or _choose_sql_dir(detection, yes)
+    resolved_dialect = dialect or _choose_dialect(detection, resolved_sql_dir, yes)
+
+    try:
+        result = write_config(
+            project_dir,
+            sql_dir=resolved_sql_dir,
+            dialect=resolved_dialect,
+            into_pyproject=into_pyproject,
+            force=force,
+        )
+    except (ValueError, FileExistsError) as err:
+        typer.echo(f"Error: {err}", err=True)
+        raise typer.Exit(code=1) from err
+
+    typer.echo(f"Wrote {result.describe()}")
+    if result.gitignore_updated:
+        typer.echo("Added .clgraph/ to .gitignore")
+    typer.echo("Next: clgraph index")
+
+
+def _choose_sql_dir(detection, yes: bool) -> str:
+    """Pick the SQL directory, prompting only when allowed."""
+    candidates = detection.sql_dirs
+
+    if yes:
+        if not candidates:
+            typer.echo(
+                "Error: no SQL directory found and --sql-dir was not given.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        return candidates[0].to_dict(detection.root)["path"]
+
+    if not candidates:
+        return typer.prompt("Where are your SQL files?")
+
+    default = candidates[0].to_dict(detection.root)["path"]
+    typer.echo("SQL directories found:")
+    for candidate in candidates:
+        relative = candidate.to_dict(detection.root)["path"]
+        typer.echo(f"  {relative}  ({candidate.file_count} files, {candidate.kind})")
+    return typer.prompt("Which directory holds your SQL?", default=default)
+
+
+def _choose_dialect(detection, sql_dir: str, yes: bool) -> Optional[str]:
+    """Pick the dialect, prompting only when allowed.
+
+    A JSON pipeline carries its own dialect, so it is never asked about.
+    """
+    if sql_dir.endswith(".json"):
+        return None
+
+    guess = detection.dialect
+
+    if yes:
+        typer.echo(
+            "Error: --dialect is required with --yes. clgraph does not guess: "
+            "the wrong dialect yields a plausible but incorrect lineage graph.",
+            err=True,
+        )
+        if guess.best:
+            typer.echo(f"Detection suggests: {guess.best} ({guess.confidence})", err=True)
+        raise typer.Exit(code=1)
+
+    if guess.best:
+        typer.echo(f"Detected dialect: {guess.best} (confidence: {guess.confidence})")
+        for reason in guess.evidence:
+            typer.echo(f"  - {reason}")
+        return typer.prompt("Which SQL dialect?", default=guess.best)
+
+    return typer.prompt("Which SQL dialect?")
+
+
+@app.command()
 def mcp(
     pipeline: Annotated[
         Optional[Path],
