@@ -818,6 +818,7 @@ dependencies = [
     { name = "jinja2" },
     { name = "rich" },
     { name = "sqlglot" },
+    { name = "tomli", marker = "python_full_version < '3.11'" },
     { name = "typer" },
 ]
 
@@ -907,6 +908,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.1,<0.17" },
     { name = "sqlglot", specifier = ">=28.0.0,<31.0.0" },
     { name = "streamlit", marker = "extra == 'examples'", specifier = ">=1.28.0" },
+    { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.0" },
     { name = "twine", marker = "extra == 'build'", specifier = ">=4.0.0" },
     { name = "ty", marker = "extra == 'dev'", specifier = ">=0.0.1a0" },
     { name = "typer", specifier = ">=0.12.0" },

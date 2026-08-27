@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `clgraph.mcp.config` - the MCP server now resolves what to index from the
+  project itself, so plugin hosts can launch it with no arguments. Order:
+  `--pipeline` argument, `$CLGRAPH_PIPELINE`, `clgraph.toml`,
+  `[tool.clgraph]` in `pyproject.toml`, then a cached
+  `.clgraph/pipeline.json`. Public API: `resolve()`, `load_pipeline()`,
+  `PipelineSource`.
+- `clgraph-mcp` console script, so MCP client configs can invoke the server
+  directly instead of going through `python -m clgraph.mcp`.
+- `clgraph.toml` / `[tool.clgraph]` project configuration, with keys
+  `sql_dir` and `dialect`.
+
+### Changed
+
+- **Breaking:** the SQL dialect is no longer defaulted to `bigquery` when
+  indexing SQL files. `clgraph-mcp --pipeline ./queries/` without
+  `--dialect` now exits with a message naming the fix, where it previously
+  parsed as BigQuery. sqlglot parses most of a corpus under the wrong
+  grammar without erroring, so the old default produced a lineage graph
+  that looked right and was not. JSON pipelines are unaffected - they
+  carry their own dialect.
+- `create_mcp_server()` and `run_mcp_server()` accept `pipeline=None`. An
+  unconfigured server still registers every tool with its full schema, and
+  each returns a message pointing at setup. Previously a missing
+  `--pipeline` killed the process during the MCP handshake, which surfaces
+  in clients as a failed server with no explanation.
+- `--pipeline` is now optional for `clgraph mcp` and `clgraph-mcp`.
+
 ## [0.0.8] - 2026-08-11
 
 ### Added

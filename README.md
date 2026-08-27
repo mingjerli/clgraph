@@ -773,6 +773,35 @@ Expose your pipeline's lineage tools to AI assistants via the [Model Context Pro
 pip install 'clgraph[mcp]'
 ```
 
+#### Project Configuration
+
+The server works out what to index from the project itself, so hosts can
+launch it with no arguments. Put this in `clgraph.toml` at your project root:
+
+<!-- skip-test -->
+```toml
+sql_dir = "queries/"
+dialect = "snowflake"
+```
+
+Or use `[tool.clgraph]` in `pyproject.toml` with the same keys. Resolution
+order, first hit wins:
+
+1. `--pipeline` / `--dialect` arguments
+2. `$CLGRAPH_PIPELINE` / `$CLGRAPH_DIALECT`
+3. `clgraph.toml`
+4. `[tool.clgraph]` in `pyproject.toml`
+5. A cached `.clgraph/pipeline.json`
+
+An unconfigured project still starts a server. Every tool keeps its full
+schema and reports that setup has not run yet, so an assistant can tell you
+what to do instead of showing a dead connection.
+
+**The dialect is never guessed.** Pointing clgraph at SQL files without
+saying which dialect they are is an error, not a silent fall back to
+BigQuery — sqlglot parses most of a corpus under the wrong grammar without
+complaining, and the resulting lineage graph is plausible and wrong.
+
 #### Claude Desktop Configuration
 
 Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS):
@@ -782,8 +811,8 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
 {
   "mcpServers": {
     "clgraph": {
-      "command": "python",
-      "args": ["-m", "clgraph.mcp", "--pipeline", "/path/to/your/sql/queries/"]
+      "command": "clgraph-mcp",
+      "env": { "CLGRAPH_PROJECT_DIR": "/path/to/your/project" }
     }
   }
 }
@@ -794,18 +823,20 @@ Then ask Claude: *"What tables are in my pipeline?"*, *"Where does revenue.total
 #### CLI Usage
 
 ```bash
-# stdio transport (default, for Claude Desktop)
-python -m clgraph.mcp --pipeline ./queries/
+# stdio transport (default) — reads clgraph.toml
+clgraph-mcp
+
+# Point at a directory explicitly (--dialect is required for SQL files)
+clgraph-mcp --pipeline ./queries/ --dialect snowflake
 
 # HTTP transport (for remote MCP clients)
-python -m clgraph.mcp --pipeline ./queries/ --transport http
+clgraph-mcp --pipeline ./queries/ --dialect snowflake --transport http
 
-# From a JSON pipeline file
-python -m clgraph.mcp --pipeline pipeline.json
-
-# Specify dialect (default: bigquery)
-python -m clgraph.mcp --pipeline ./queries/ --dialect snowflake
+# From a JSON pipeline file — it carries its own dialect
+clgraph-mcp --pipeline pipeline.json
 ```
+
+`python -m clgraph.mcp` and `clgraph mcp` accept the same options.
 
 #### Programmatic Usage
 

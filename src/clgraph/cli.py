@@ -12,6 +12,7 @@ Usage:
 import json
 from enum import Enum
 from pathlib import Path
+from typing import Optional
 
 import typer
 from typing_extensions import Annotated
@@ -257,13 +258,13 @@ def _print_diff_summary(diff_result):
 @app.command()
 def mcp(
     pipeline: Annotated[
-        Path,
+        Optional[Path],
         typer.Option("--pipeline", "-p", help="Path to SQL files directory or JSON pipeline file"),
-    ],
+    ] = None,
     dialect: Annotated[
-        str,
-        typer.Option(help="SQL dialect"),
-    ] = "bigquery",
+        Optional[str],
+        typer.Option(help="SQL dialect. Required for SQL directories; never inferred."),
+    ] = None,
     transport: Annotated[
         str,
         typer.Option(help="Transport type: stdio, http"),
@@ -273,15 +274,27 @@ def mcp(
         typer.Option("--no-llm-tools", help="Exclude LLM-dependent tools"),
     ] = False,
 ):
-    """Start MCP server for LLM integration (Claude Desktop, etc.).
+    """Start MCP server for LLM integration (Claude Code, Claude Desktop, etc.).
+
+    --pipeline is optional. Without it, the project's own configuration
+    decides what to index: $CLGRAPH_PIPELINE, then clgraph.toml, then
+    [tool.clgraph] in pyproject.toml, then a cached .clgraph/pipeline.json.
+    An unconfigured project still starts a server; its tools report that
+    setup has not run yet.
 
     Requires the mcp extra: pip install clgraph[mcp]
     """
-    if not pipeline.exists():
+    from clgraph.mcp.config import load_pipeline, resolve
+
+    if pipeline is not None and not pipeline.exists():
         typer.echo(f"Error: path does not exist: {pipeline}", err=True)
         raise typer.Exit(code=1)
 
-    loaded = _load_pipeline(pipeline, dialect)
+    source = resolve(
+        Path.cwd(),
+        cli_path=str(pipeline) if pipeline is not None else None,
+        cli_dialect=dialect,
+    )
 
     try:
         from clgraph.mcp import run_mcp_server
@@ -291,6 +304,17 @@ def mcp(
             err=True,
         )
         raise typer.Exit(code=1) from err
+
+    if source is None:
+        typer.echo(
+            "No clgraph configuration found; starting unconfigured. "
+            "Run /clgraph:setup or pass --pipeline.",
+            err=True,
+        )
+        loaded = None
+    else:
+        typer.echo(f"Loading pipeline from {source.describe()}", err=True)
+        loaded = load_pipeline(source)
 
     run_mcp_server(
         loaded,
