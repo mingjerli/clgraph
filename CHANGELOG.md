@@ -19,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directly instead of going through `python -m clgraph.mcp`.
 - `clgraph.toml` / `[tool.clgraph]` project configuration, with keys
   `sql_dir` and `dialect`.
+- `clgraph detect` - proposes which directory holds your SQL and which
+  dialect it is, with the evidence and a confidence rating attached.
+  Evidence is ranked: a dbt profile's adapter `type:` (high confidence),
+  then dialect-specific syntax markers, then parse scoring. It writes
+  nothing and decides nothing. `--json` for machine-readable output.
+- `clgraph init` - records the answer in `clgraph.toml`, or in
+  `[tool.clgraph]` with `--into-pyproject`, and adds `.clgraph/` to
+  `.gitignore`. Prompts when run bare, using detection to pre-fill; with
+  `--yes` it never prompts and fails instead, which is how agents and CI
+  invoke it. A missing dialect is an error, never a guess.
+- `clgraph.detect` and `clgraph.config_writer` public API: `detect()`,
+  `Detection`, `Confidence`, `write_config()`, `known_dialects()`.
 
 ### Changed
 
@@ -35,6 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--pipeline` killed the process during the MCP handshake, which surfaces
   in clients as a failed server with no explanation.
 - `--pipeline` is now optional for `clgraph mcp` and `clgraph-mcp`.
+
+### Fixed
+
+- Dialect parse scoring counted only raised `ParseError`s, but sqlglot
+  more often degrades unsupported syntax into an `exp.Command` node
+  without erroring. Both now count as a failed parse, so scoring can
+  actually distinguish dialects.
+- sqlglot warnings emitted while probing candidate dialects no longer
+  reach stdout, where they corrupted `clgraph detect --json` for any
+  caller parsing it.
 
 ## [0.0.8] - 2026-08-11
 
