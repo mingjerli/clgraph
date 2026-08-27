@@ -21,9 +21,13 @@ Usage:
     }
 """
 
+from .config import PipelineSource, load_pipeline, resolve
 from .server import create_mcp_server, run_mcp_server
 
 __all__ = [
     "create_mcp_server",
     "run_mcp_server",
+    "PipelineSource",
+    "resolve",
+    "load_pipeline",
 ]

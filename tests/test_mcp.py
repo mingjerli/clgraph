@@ -582,7 +582,9 @@ class TestCLI:
             patch("clgraph.mcp.server.run_mcp_server") as mock_run,
         ):
             main()
-            mock_from_json.assert_called_once_with("test.json")
+            # Paths are resolved to absolute: the server may be spawned
+            # from anywhere, so main() no longer forwards the raw string.
+            assert mock_from_json.call_args.args[0].endswith("test.json")
             mock_run.assert_called_once()
 
     def test_cli_sql_directory_path(self, monkeypatch):
@@ -590,7 +592,13 @@ class TestCLI:
 
         from clgraph.mcp.server import main
 
-        monkeypatch.setattr("sys.argv", ["clgraph-mcp", "--pipeline", "./queries/"])
+        # --dialect is now required for a SQL directory; there is no
+        # bigquery fallback. See TestCLIWithoutPipelineArgument for the
+        # refusal path.
+        monkeypatch.setattr(
+            "sys.argv",
+            ["clgraph-mcp", "--pipeline", "./queries/", "--dialect", "postgres"],
+        )
         mock_pipeline = MagicMock()
         with (
             patch(
@@ -600,7 +608,8 @@ class TestCLI:
             patch("clgraph.mcp.server.run_mcp_server") as mock_run,
         ):
             main()
-            mock_from_sql.assert_called_once_with("./queries/", dialect="bigquery")
+            assert mock_from_sql.call_args.args[0].endswith("queries")
+            assert mock_from_sql.call_args.kwargs["dialect"] == "postgres"
             mock_run.assert_called_once()
 
     def test_cli_transport_option(self, monkeypatch):
@@ -652,3 +661,174 @@ class TestCLI:
                 include_llm_tools=False,
                 transport="stdio",
             )
+
+
+# =============================================================================
+# Unconfigured server (A1 — soft-fail startup)
+# =============================================================================
+
+
+class TestUnconfiguredServer:
+    """A server with no pipeline still boots, and every tool explains why.
+
+    Plugin hosts spawn the server before the project is configured. A
+    server that refuses to start is invisible to the agent -- it just
+    shows a dead entry in the client. A server that starts and returns an
+    actionable message lets the agent recover on its own.
+    """
+
+    @requires_fastmcp
+    def test_create_server_accepts_none(self):
+        from fastmcp import FastMCP
+
+        from clgraph.mcp import create_mcp_server
+
+        assert isinstance(create_mcp_server(None), FastMCP)
+
+    @requires_fastmcp
+    def test_all_basic_tools_still_registered(self):
+        import asyncio
+
+        from clgraph.mcp import create_mcp_server
+        from clgraph.tools import BASIC_TOOLS
+
+        tools = asyncio.run(create_mcp_server(None).list_tools())
+
+        assert len(tools) == len(BASIC_TOOLS)
+        assert "trace_backward" in [t.name for t in tools]
+
+    @requires_fastmcp
+    def test_tool_schemas_are_intact(self):
+        """Schemas come from ParameterSpec, so they survive having no data."""
+        import asyncio
+
+        from clgraph.mcp import create_mcp_server
+
+        tools = asyncio.run(create_mcp_server(None).list_tools())
+        trace = next(t for t in tools if t.name == "trace_backward")
+
+        properties = trace.parameters["properties"]
+        assert "table" in properties
+        assert "column" in properties
+        assert "table" in trace.parameters["required"]
+
+    @requires_fastmcp
+    def test_tool_call_returns_actionable_message(self):
+        import asyncio
+
+        from clgraph.mcp import create_mcp_server
+
+        server = create_mcp_server(None)
+        result = asyncio.run(server.call_tool("trace_backward", {"table": "a", "column": "b"}))
+        data = json.loads(result.content[0].text)
+
+        assert data["success"] is False
+        assert "/clgraph:setup" in data["error"]
+
+    @requires_fastmcp
+    def test_tool_call_does_not_raise(self):
+        """Every tool, not just the one we happened to pick."""
+        import asyncio
+
+        from clgraph.mcp import create_mcp_server
+
+        server = create_mcp_server(None)
+        for name in ("list_tables", "find_pii_columns", "list_tags"):
+            result = asyncio.run(server.call_tool(name, {}))
+            assert json.loads(result.content[0].text)["success"] is False
+
+    @requires_fastmcp
+    def test_pipeline_resources_explain_instead_of_raising(self):
+        import asyncio
+
+        from clgraph.mcp import create_mcp_server
+
+        server = create_mcp_server(None)
+        resources = asyncio.run(server.list_resources())
+        uris = [str(r.uri) for r in resources]
+
+        assert "pipeline://schema" in uris
+        assert "pipeline://tables" in uris
+
+    @requires_fastmcp
+    def test_no_per_table_resources_when_unconfigured(self):
+        import asyncio
+
+        from clgraph.mcp import create_mcp_server
+
+        resources = asyncio.run(create_mcp_server(None).list_resources())
+        uris = [str(r.uri) for r in resources]
+
+        assert not any(u.startswith("pipeline://tables/") for u in uris)
+
+
+class TestCLIWithoutPipelineArgument:
+    """main() no longer requires --pipeline, and never guesses a dialect."""
+
+    def test_unconfigured_project_starts_server_anyway(self, monkeypatch, tmp_path):
+        from unittest.mock import patch
+
+        from clgraph.mcp.server import main
+
+        monkeypatch.setattr("sys.argv", ["clgraph-mcp"])
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("CLGRAPH_PIPELINE", raising=False)
+
+        with patch("clgraph.mcp.server.run_mcp_server") as mock_run:
+            main()
+            mock_run.assert_called_once()
+            assert mock_run.call_args.args[0] is None
+
+    def test_sql_dir_without_dialect_is_refused(self, monkeypatch, tmp_path):
+        """The silent-wrong-graph guard: no dialect means no index."""
+        from unittest.mock import patch
+
+        from clgraph.mcp.server import main
+
+        (tmp_path / "queries").mkdir()
+        monkeypatch.setattr("sys.argv", ["clgraph-mcp", "--pipeline", "queries"])
+        monkeypatch.chdir(tmp_path)
+
+        with patch("clgraph.mcp.server.Pipeline.from_sql_files") as mock_from_sql:
+            with pytest.raises(SystemExit):
+                main()
+            mock_from_sql.assert_not_called()
+
+    def test_env_var_configures_the_server(self, monkeypatch, tmp_path):
+        from unittest.mock import MagicMock, patch
+
+        from clgraph.mcp.server import main
+
+        (tmp_path / "queries").mkdir()
+        monkeypatch.setattr("sys.argv", ["clgraph-mcp"])
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("CLGRAPH_PIPELINE", "queries")
+        monkeypatch.setenv("CLGRAPH_DIALECT", "postgres")
+
+        mock_pipeline = MagicMock()
+        with (
+            patch(
+                "clgraph.mcp.server.Pipeline.from_sql_files",
+                return_value=mock_pipeline,
+            ) as mock_from_sql,
+            patch("clgraph.mcp.server.run_mcp_server") as mock_run,
+        ):
+            main()
+            assert mock_from_sql.call_args.kwargs["dialect"] == "postgres"
+            mock_run.assert_called_once()
+
+
+class TestConsoleScript:
+    """A5 — the plugin's .mcp.json invokes `clgraph-mcp` directly."""
+
+    def test_pyproject_declares_clgraph_mcp_script(self):
+        from pathlib import Path
+
+        import tomllib
+
+        pyproject = Path(__file__).parent.parent / "pyproject.toml"
+        with pyproject.open("rb") as handle:
+            config = tomllib.load(handle)
+
+        scripts = config["project"]["scripts"]
+        assert scripts["clgraph-mcp"] == "clgraph.mcp.server:main"
